@@ -63,8 +63,8 @@ export async function POST(request) {
     const geminiBody = {
       contents,
       generationConfig: {
-        maxOutputTokens: body.max_tokens || 4096,
-        temperature: 1.0,
+        maxOutputTokens: body.max_tokens || 8192,
+        temperature: 0.7,
       },
     };
 

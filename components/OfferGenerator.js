@@ -95,11 +95,40 @@ async function callAI(messages, systemPrompt, apiKey) {
   const res = await fetch("/api/claude", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ apiKey, max_tokens: 4096, system: systemPrompt, messages }),
+    body: JSON.stringify({ apiKey, max_tokens: 8192, system: systemPrompt, messages }),
   });
   const data = await res.json();
   if (data.error) throw new Error(data.error.message || "API Error");
   return data.content.map((b) => b.text || "").join("");
+}
+
+// ─── Try to repair truncated JSON ───
+function repairJSON(str) {
+  let s = str.replace(/```json\s*/g, "").replace(/```\s*/g, "").trim();
+  // Try parsing as-is first
+  try { return JSON.parse(s); } catch {}
+  // Try closing unclosed strings and brackets
+  let open = 0, inString = false, lastChar = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"' && lastChar !== '\\') inString = !inString;
+    if (!inString) {
+      if (c === '{' || c === '[') open++;
+      if (c === '}' || c === ']') open--;
+    }
+    lastChar = c;
+  }
+  if (inString) s += '"';
+  // Close any trailing unclosed value
+  if (s.endsWith(':') || s.endsWith(': ')) s += '""';
+  if (s.endsWith(',')) s = s.slice(0, -1);
+  while (open > 0) {
+    // Guess whether to close array or object
+    const lastOpen = s.lastIndexOf('{') > s.lastIndexOf('[') ? '}' : ']';
+    s += lastOpen;
+    open--;
+  }
+  try { return JSON.parse(s); } catch { return null; }
 }
 
 function readPDFAsBase64(file) {
@@ -385,15 +414,24 @@ Naming estilo Hormozi. Promesa ultra-específica con tiempo. Tono directo estilo
       try {
         parsed = JSON.parse(cleaned);
       } catch {
-        // Retry
-        setGenProgress("Refinando formato...");
-        const retry = await callAI([
-          { role: "user", content: messages[0].content },
-          { role: "model", content: response },
-          { role: "user", content: "Tu respuesta no fue JSON válido. Responde ÚNICAMENTE con el JSON puro, sin texto adicional, sin backticks." },
-        ], SYSTEM_PROMPT, apiKey);
-        const cleanedRetry = retry.replace(/```json\s*/g, "").replace(/```\s*/g, "").trim();
-        parsed = JSON.parse(cleanedRetry);
+        // Try to repair truncated JSON
+        parsed = repairJSON(cleaned);
+        if (!parsed) {
+          // Retry with explicit instruction
+          setGenProgress("Refinando formato...");
+          const retry = await callAI([
+            { role: "user", content: messages[0].content },
+            { role: "model", content: response },
+            { role: "user", content: "Tu respuesta se cortó o no fue JSON válido. Responde ÚNICAMENTE con el JSON completo, más corto y conciso. Sin backticks. Solo el JSON." },
+          ], SYSTEM_PROMPT, apiKey);
+          const cleanedRetry = retry.replace(/```json\s*/g, "").replace(/```\s*/g, "").trim();
+          try {
+            parsed = JSON.parse(cleanedRetry);
+          } catch {
+            parsed = repairJSON(cleanedRetry);
+            if (!parsed) throw new Error("No se pudo generar un JSON válido. Intentá de nuevo.");
+          }
+        }
       }
 
       setOffer(parsed);
